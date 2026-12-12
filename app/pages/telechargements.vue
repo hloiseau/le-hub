@@ -161,7 +161,7 @@ async function loadJobs() {
     if (current === generation && request === jobsRevision) { list.value = null; clearTimeout(fileTimer); clearTimeout(listTimer); await failure(value) }
   } finally { if (current === generation && request === jobsRevision) loadingJobs.value = false }
 }
-async function inspect() {
+async function inspect(partKey = '') {
   if (!personal.value || !linked.value || busy.value || loadingOptions.value) return
   invalidateOptions(); error.value = ''; feedback.value = ''
   if (sourceLink.value.trim()) {
@@ -172,9 +172,10 @@ async function inspect() {
   if (!ratingKey.value || !qualityOptions.value.includes(quality.value as DownloadQuality)) { error.value = 'Choisissez un contenu Plex et une qualité autorisée.'; return }
   const current = generation; const request = optionsRevision; loadingOptions.value = true
   try {
-    const result = await $fetch<DownloadOptions>('/api/v1/downloads/options', { query: { ratingKey: ratingKey.value, quality: quality.value, season: season.value }, retry: 0 })
+    const result = await $fetch<DownloadOptions>('/api/v1/downloads/options', { query: { ratingKey: ratingKey.value, quality: quality.value, season: season.value, partKey: partKey || undefined }, retry: 0 })
     if (current !== generation || request !== optionsRevision) return
     if (result.season !== season.value || !result.audio.length || !result.subtitle.length || result.fileCount < 1) throw new Error('invalid options response')
+    if ((partKey && result.partKey !== partKey) || (result.versions?.length && !result.versions.some(version => version.partKey === result.partKey))) throw new Error('invalid version response')
     options.value = result; selectedTitle.value = result.title; audio.value = result.audio.find(item => item.id === 'plex')?.id || result.audio[0]?.id || ''; subtitle.value = result.subtitle.find(item => item.id === 'plex')?.id || result.subtitle[0]?.id || ''
     await nextTick()
     if (current === generation && request === optionsRevision) confirmationHeading.value?.focus()
@@ -185,7 +186,7 @@ async function create() {
   if (!personal.value || !linked.value || creating.value || !confirmed.value || !validChoice.value) return
   const current = generation; creating.value = true; error.value = ''; feedback.value = ''; confirmed.value = false
   try {
-    const job = await $fetch<DownloadJob>('/api/v1/downloads', { method: 'POST', body: { ratingKey: ratingKey.value, quality: quality.value, season: season.value, audio: audio.value, subtitle: subtitle.value, confirmed: true }, retry: 0 })
+    const job = await $fetch<DownloadJob>('/api/v1/downloads', { method: 'POST', body: { ratingKey: ratingKey.value, quality: quality.value, season: season.value, partKey: options.value?.partKey, audio: audio.value, subtitle: subtitle.value, confirmed: true }, retry: 0 })
     if (current !== generation) return
     invalidateOptions(); feedback.value = job.reused ? 'La préparation existante a été retrouvée.' : 'La préparation a été demandée. Vous pouvez suivre son état ci-dessous.'
     jobsRevision++; loadingJobs.value = false
@@ -233,7 +234,7 @@ onBeforeUnmount(() => { clearPrivate(); sourceLink.value = ''; document.removeEv
         <section class="panel section-block" aria-labelledby="download-selection-title">
           <h2 id="download-selection-title">Choisir un contenu</h2>
           <DownloadPicker :disabled="busy || loadingOptions" @select="selectContent" />
-          <form class="download-selection" @submit.prevent="inspect">
+          <form class="download-selection" @submit.prevent="inspect()">
             <details class="download-link-fallback"><summary>Utiliser un lien Plex à la place</summary><label class="source-label">Lien de la fiche Plex<input v-model="sourceLink" type="url" inputmode="url" autocomplete="off" maxlength="4096" placeholder="https://app.plex.tv/desktop/…" :disabled="creating" aria-describedby="download-source-help" /></label><p id="download-source-help" class="muted">Collez le lien d’un film, d’un épisode ou d’une saison ouvert dans Plex.</p><label>Contenu<select v-model="season" :disabled="creating"><option :value="false">Un film ou un épisode</option><option :value="true">Une saison entière (ZIP)</option></select></label></details>
             <label>Qualité<select v-model="quality" :disabled="creating"><option v-for="value in qualityOptions" :key="value" :value="value">{{ downloadQualityLabels[value] }}</option></select></label>
             <p v-if="selectedTitle && !options" class="muted">Contenu sélectionné : {{ selectedTitle }}</p>
@@ -241,8 +242,16 @@ onBeforeUnmount(() => { clearPrivate(); sourceLink.value = ''; document.removeEv
           </form>
           <form v-if="options" class="download-confirmation" @submit.prevent="create">
             <h3 ref="confirmationHeading" tabindex="-1">{{ options.title }}</h3><p>{{ options.type === 'season' ? 'Saison' : options.type === 'episode' ? 'Épisode' : 'Film' }} · {{ options.fileCount }} fichier{{ options.fileCount > 1 ? 's' : '' }} · {{ downloadQualityLabels[quality as DownloadQuality] }}</p>
-            <div class="download-selectors"><label>Piste audio<select v-model="audio" :disabled="creating"><option v-for="item in options.audio" :key="item.id" :value="item.id">{{ item.label }}</option></select></label><label>Sous-titres<select v-model="subtitle" :disabled="creating"><option v-for="item in options.subtitle" :key="item.id" :value="item.id">{{ item.label }}</option></select></label></div>
-            <p>Le fichier MP4 contient une piste audio. Les sous-titres choisis sont incrustés dans la vidéo et ne pourront pas être masqués.</p><p v-if="options.season">Les pistes proposées sont compatibles avec chaque épisode. La sélection Plex utilise le choix actuel de chaque épisode.</p>
+            <div class="download-selectors">
+              <label v-if="options.versions?.length" class="download-version">Version Plex
+                <select :value="options.partKey" :disabled="busy" @change="inspect(($event.target as HTMLSelectElement).value)">
+                  <option v-for="version in options.versions" :key="version.partKey" :value="version.partKey">{{ version.label }}</option>
+                </select>
+              </label>
+              <label>Piste audio<select v-model="audio" :disabled="creating"><option v-for="item in options.audio" :key="item.id" :value="item.id">{{ item.label }}</option></select></label>
+              <label>Sous-titres<select v-model="subtitle" :disabled="creating"><option v-for="item in options.subtitle" :key="item.id" :value="item.id">{{ item.label }}</option></select></label>
+            </div>
+            <p>Le fichier MP4 contient une piste audio. Les sous-titres choisis sont incrustés dans la vidéo et ne pourront pas être masqués.</p><p v-if="options.season">Seules les pistes identiques sur tous les épisodes sont proposées. Si une langue manque, choisissez les épisodes séparément. La sélection Plex utilise le choix actuel de chaque épisode.</p>
             <label class="download-consent"><input v-model="confirmed" type="checkbox" :disabled="creating" />Je confirme la préparation de ce contenu. Le choix de pistes peut aussi modifier leur sélection dans mon compte Plex.</label>
             <button class="button primary" type="submit" :disabled="busy || !confirmed || !validChoice">{{ creating ? 'Demande en cours…' : 'Confirmer la préparation' }}</button>
           </form>
@@ -275,4 +284,5 @@ onBeforeUnmount(() => { clearPrivate(); sourceLink.value = ''; document.removeEv
 .download-access{font-size:13px;line-height:1.8;color:var(--muted)}
 .download-link-fallback{border-top:1px solid var(--line);padding-top:18px}.download-link-fallback summary{font-size:12px;color:var(--muted);cursor:pointer}.download-link-fallback label,.download-link-fallback p{margin-top:16px}.download-link-fallback p{font-size:12px}
 .download-access p,.download-note,.download-confirmation p,.download-job p{font-size:13px;line-height:1.8;margin:12px 0}.download-access .button{margin-top:12px}.download-selection{display:grid;gap:18px;margin-top:20px}.download-selection label,.download-selectors label{display:grid;gap:8px;font-size:13px}.download-selection input{width:100%;min-width:0;padding:12px;border:1px solid var(--line);border-radius:8px;background:var(--panel2);color:var(--text)}.download-selection>p{font-size:12px;margin:0}.download-selectors{display:grid;grid-template-columns:1fr 1fr;gap:18px}.download-selectors select{width:100%;max-width:none;font-size:13px}.download-selection>.button{justify-self:start}.download-confirmation{margin-top:28px;padding-top:24px;border-top:1px solid var(--line)}.download-confirmation h3,.download-job h3{font-size:20px;overflow-wrap:anywhere}.download-consent{display:flex;align-items:flex-start;gap:12px;margin:22px 0;font-size:13px;line-height:1.7}.download-consent input{width:20px;height:20px;flex-shrink:0;margin-top:2px}.download-jobs{display:grid;gap:18px;margin-top:20px}.download-state{margin-top:20px!important}.download-job progress{width:100%;height:14px;accent-color:var(--accent)}.download-job p{overflow-wrap:anywhere}.download-actions{display:flex;align-items:center;gap:16px;flex-wrap:wrap;margin-top:18px}.download-actions form{margin:0}@media(max-width:700px){.download-selectors{grid-template-columns:1fr}.download-access .section-heading{align-items:flex-start}.download-actions{align-items:stretch;flex-direction:column}.download-actions .button{width:100%}.download-confirmation>.button{white-space:normal}}
+.download-selectors label,.download-selectors select{min-width:0}.download-version{grid-column:1/-1}
 </style>

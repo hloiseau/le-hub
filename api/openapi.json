@@ -5329,6 +5329,24 @@
         "type": "object",
         "additionalProperties": false,
         "properties": {
+          "versions": {
+            "type": "array",
+            "description": "Selectable single-file versions from the personal Plex account. Labels describe Plex audio metadata, not the output of a conversion.",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "partKey": { "type": "string", "maxLength": 1024 },
+                "label": { "type": "string", "maxLength": 512 }
+              },
+              "required": ["partKey", "label"]
+            }
+          },
+          "partKey": {
+            "type": "string",
+            "maxLength": 1024,
+            "description": "Pass this Plex version key unchanged when preparing the selected tracks."
+          },
           "audio": {
             "type": "array",
             "items": {
