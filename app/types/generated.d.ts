@@ -1495,6 +1495,13 @@ export interface components {
             label: string;
         };
         DownloadOptions: {
+            /** @description Selectable single-file versions from the personal Plex account. Labels describe Plex audio metadata, not the output of a conversion. */
+            versions?: {
+                partKey: string;
+                label: string;
+            }[];
+            /** @description Pass this Plex version key unchanged when preparing the selected tracks. */
+            partKey?: string;
             audio: components["schemas"]["DownloadStreamOption"][];
             subtitle: components["schemas"]["DownloadStreamOption"][];
             season: boolean;

@@ -14,7 +14,7 @@ async function setup(page: Page, linked = true, enabled = true) {
     linked, signed: true, starts: 0, polls: 0, reads: 0, options: 0, creates: [] as DownloadInput[], deletes: 0,
     jobs: [] as DownloadJob[], readStatus: 200, optionsStatus: 200, createStatus: 202, pollStatus: 200, pendingPolls: 0,
     grantExpiry: new Date(Date.now() + 120_000).toISOString(), flowExpiry: new Date(Date.now() + 30_000).toISOString(),
-    qualities: ['720p-2', '720p-4'],
+    qualities: ['720p-2', '720p-4'], versions: [] as { partKey: string, label: string }[],
     libraryQueries: [] as Record<string, string>[], optionQueries: [] as Record<string, string>[], libraryStatus: 200,
     libraryExpiry: new Date(Date.now() + 30_000).toISOString(),
   }
@@ -45,10 +45,20 @@ async function setup(page: Page, linked = true, enabled = true) {
     if (path === '/api/v1/downloads/options') {
       state.options++
       state.optionQueries.push(Object.fromEntries(url.searchParams))
-      expect([...url.searchParams.keys()].sort()).toEqual(['quality', 'ratingKey', 'season'])
+      const partKey = url.searchParams.get('partKey')
+      expect([...url.searchParams.keys()].sort()).toEqual([...(partKey ? ['partKey'] : []), 'quality', 'ratingKey', 'season'])
       if (state.optionsStatus !== 200) return route.fulfill({ status: state.optionsStatus, json: { error: { message: 'Ce contenu ne permet pas cette préparation.' } } })
       const season = url.searchParams.get('season') === 'true'
       const key = url.searchParams.get('ratingKey')
+      if (state.versions.length) {
+        const selected = partKey || state.versions[0]!.partKey
+        const french = selected === state.versions[1]!.partKey
+        return route.fulfill({ json: {
+          title: 'Deux versions', type: 'episode', season: false, fileCount: 1, versions: state.versions, partKey: selected,
+          audio: [{ id: 'plex', label: 'Sélection Plex' }, french ? { id: 'stream:25', label: 'Français' } : { id: 'stream:10', label: 'English' }],
+          subtitle: [{ id: 'plex', label: 'Sélection Plex' }, { id: 'none', label: 'Aucun' }],
+        } })
+      }
       return route.fulfill({ json: { title: key === '12' ? 'Le départ' : key === '11' ? 'Saison 1' : 'Un film privé <script>alert(1)</script>', type: season ? 'season' : key === '12' ? 'episode' : 'movie', season, fileCount: season ? 3 : 1, audio: [{ id: 'plex', label: 'Sélection Plex' }, { id: season ? 'match:ZnI' : 'stream:1', label: 'Français' }], subtitle: [{ id: 'plex', label: 'Sélection Plex' }, { id: 'none', label: 'Aucun' }] } })
     }
     if (path === '/api/v1/downloads/library') {
@@ -127,6 +137,32 @@ test('options require fresh consent after track or quality changes and create on
   await expect(page.getByRole('button', { name: 'Récupérer le fichier' })).toHaveCount(0)
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBeTruthy()
   await page.screenshot({ path: testInfo.outputPath('downloads-preparing.png'), fullPage: true })
+})
+
+test('switching Plex versions refreshes the tracks and binds confirmation to the selected file', async ({ page }) => {
+  const state = await setup(page)
+  const second = '/library/parts/99/42/file.mkv'
+  state.versions = [
+    { partKey: '/library/parts/12/35/file.mp4', label: 'Version 1 · Anglais' },
+    { partKey: second, label: 'Version 2 · Français' },
+  ]
+  await page.goto('/telechargements?ratingKey=12')
+  await inspect(page)
+  const audio = page.getByLabel('Piste audio')
+  const consent = page.getByRole('checkbox', { name: 'Je confirme la préparation', exact: false })
+  await audio.selectOption('stream:10')
+  await consent.check()
+  await page.getByLabel('Version Plex').selectOption({ label: 'Version 2 · Français' })
+  await expect(audio.locator('option')).toHaveText(['Sélection Plex', 'Français'])
+  await expect(audio).toHaveValue('plex')
+  await expect(consent).not.toBeChecked()
+  expect(state.optionQueries.at(-1)?.partKey).toBe(second)
+  expect(state.creates).toHaveLength(0)
+  await audio.selectOption('stream:25')
+  await consent.check()
+  await page.getByRole('button', { name: 'Confirmer la préparation' }).click()
+  await expect(page.locator('.download-job')).toHaveCount(1)
+  expect(state.creates).toEqual([{ ratingKey: '12', quality: '720p-2', season: false, partKey: second, audio: 'stream:25', subtitle: 'plex', confirmed: true }])
 })
 
 test('a failed create is not retried automatically and consumes confirmation', async ({ page }) => {
